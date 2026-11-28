@@ -1,5 +1,5 @@
 # Manifest for the ESP Component Registry.
-version: "0.1.0"
+version: "0.2.0"
 description: >-
   Raspberry Pi DSI touch display (and clones such as the 5" OSOYOO) on the ESP32-P4:
   800x480 RGB888 over one MIPI DSI lane through a TC358762-compatible bridge, with an
@@ -32,7 +32,7 @@ targets:
 
 dependencies:
   # The DSI HAL comes from esp_hal_lcd on v6.0 and newer, and from `hal` on v5.5
-  # (CMakeLists.txt picks the right one). Run on v5.5.4, v5.5.5 and v6.1; earlier
+  # (CMakeLists.txt picks the right one). Run on v5.5.4, v5.5.5, v6.0.2 and v6.1; earlier
   # 5.5 releases are not tried.
   idf: ">=5.5.4"
   # The touch controller is an ordinary FT5x06; no reason to reimplement it
