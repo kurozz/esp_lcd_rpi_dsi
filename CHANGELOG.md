@@ -22,10 +22,14 @@ All notable changes to this component are documented here. The format follows
 - `esp_lcd_rpi_dsi_stop()` disables DMA2D before deleting the DPI panel on ESP-IDF 6.x, which refuses to delete a
   panel with DMA2D still enabled. The panel's frame buffers and its DSI bridge interrupt are released, so
   `esp_lcd_rpi_dsi_start()` works again after a stop. The same applies to the cleanup after a failed start.
-- `esp_lcd_rpi_dsi_stop()` returns the first error of the teardown instead of always `ESP_OK`, and still goes
-  through the remaining steps after a failure.
-- Deleting the panel keeps its context when the DPI panel refuses to be deleted, so the panel can still be
-  deleted again.
+- `esp_lcd_rpi_dsi_stop()` lets a DMA2D copy still running from `esp_lcd_panel_draw_bitmap()` finish before it
+  disables DMA2D. ESP-IDF v6.1 refuses to disable DMA2D while a copy is pending, and v6.0 releases it under the
+  copy.
+- `esp_lcd_rpi_dsi_stop()` returns the error of a teardown step that fails instead of always `ESP_OK`. It ends at
+  that step and keeps the handle, holding what is not released yet, so nothing is torn down under a resource that
+  still depends on it; calling it again picks up at the failed step.
+- Deleting the panel keeps its context and its ATTINY device on the I2C bus when the DPI panel refuses to be
+  deleted, so the panel stays whole for the next `esp_lcd_rpi_dsi_stop()`.
 
 ## [0.1.0] - 2026-08-29
 

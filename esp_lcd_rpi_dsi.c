@@ -14,6 +14,8 @@
 #include "esp_idf_version.h"
 #include "esp_log.h"
 #include "esp_ldo_regulator.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_rpi_dsi_panel.h"
@@ -187,57 +189,93 @@ esp_err_t esp_lcd_rpi_dsi_start(const esp_lcd_rpi_dsi_config_t *config,
     return ESP_OK;
 
 err:
-    esp_lcd_rpi_dsi_stop(disp);
+    // There is no handle to give back, so whatever this cannot release stays allocated
+    if (esp_lcd_rpi_dsi_stop(disp) != ESP_OK) {
+        ESP_LOGE(TAG, "cleaning up after the failed start failed, its resources stay allocated");
+    }
     return ret;
 }
 
-/* Teardown goes on past a failed step, so that one stuck resource does not keep
- * all the others; the first failure is what esp_lcd_rpi_dsi_stop() reports. */
-static void rpi_dsi_teardown_step(esp_err_t *first_err, esp_err_t err, const char *what)
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+/* esp_lcd_panel_draw_bitmap() only starts the DMA2D copy into the frame buffer,
+ * which goes on after the call returns and takes about 8 ms for a whole frame.
+ * DMA2D is disabled once no copy is left. */
+static esp_err_t rpi_dsi_disable_dma2d(esp_lcd_panel_handle_t panel)
 {
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "%s failed: %s", what, esp_err_to_name(err));
-        if (*first_err == ESP_OK) {
-            *first_err = err;
-        }
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0)
+    /* 6.1 refuses with ESP_ERR_INVALID_STATE while copies are pending. The refused
+     * call has already taken DMA2D off the draw path, so no copy is added, and a
+     * later call goes through once the queue, 8 copies at most, has drained. The
+     * same error also means that DMA2D is not enabled at all, hence the bound. */
+    const TickType_t start = xTaskGetTickCount();
+    esp_err_t err;
+    while ((err = esp_lcd_dpi_panel_disable_dma2d(panel)) == ESP_ERR_INVALID_STATE &&
+           xTaskGetTickCount() - start < pdMS_TO_TICKS(100)) {
+        vTaskDelay(1);
     }
+    return err;
+#else
+    /* 6.0 tears DMA2D down even under a running copy, and has no way to tell
+     * whether one is running. It runs one copy at a time, so waiting a few copy
+     * times covers it. */
+    vTaskDelay(pdMS_TO_TICKS(30));
+    return esp_lcd_dpi_panel_disable_dma2d(panel);
+#endif
 }
+#endif
 
+/* Teardown runs in the reverse order of esp_lcd_rpi_dsi_start(), so that nothing
+ * goes while something else still uses it: the touch IO and the panel's ATTINY are
+ * on the I2C bus, the panel and the DBI IO on the DSI bus, and the bus needs the
+ * PHY LDO. The first step that fails ends the call, with the handle holding what
+ * is left. Each released resource is cleared from the handle, so another call
+ * picks up at the failed step. */
 esp_err_t esp_lcd_rpi_dsi_stop(esp_lcd_rpi_dsi_handle_t handle)
 {
     ESP_RETURN_ON_FALSE(handle, ESP_ERR_INVALID_ARG, TAG, "invalid handle");
-    esp_err_t ret = ESP_OK;
 
     if (handle->touch) {
-        rpi_dsi_teardown_step(&ret, esp_lcd_touch_del(handle->touch), "deleting the touch controller");
+        ESP_RETURN_ON_ERROR(esp_lcd_touch_del(handle->touch), TAG, "deleting the touch controller failed");
+        handle->touch = NULL;
     }
     if (handle->touch_io) {
-        rpi_dsi_teardown_step(&ret, esp_lcd_panel_io_del(handle->touch_io), "deleting the touch panel IO");
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_del(handle->touch_io), TAG, "deleting the touch panel IO failed");
+        handle->touch_io = NULL;
     }
-#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
-    // ESP-IDF 6.x refuses to delete a DPI panel whose DMA2D is still enabled; 5.x
-    // releases DMA2D as part of the delete
-    if (handle->dma2d_enabled) {
-        rpi_dsi_teardown_step(&ret, esp_lcd_dpi_panel_disable_dma2d(handle->panel), "disabling DMA2D");
-    }
-#endif
     if (handle->panel) {
-        rpi_dsi_teardown_step(&ret, esp_lcd_panel_del(handle->panel), "deleting the panel");
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+        // ESP-IDF 6.x refuses to delete a DPI panel whose DMA2D is still enabled. A
+        // failure to disable it is left to that delete to report: it refuses while
+        // DMA2D is on, and goes ahead if the caller has turned DMA2D off already.
+        if (handle->dma2d_enabled && rpi_dsi_disable_dma2d(handle->panel) == ESP_OK) {
+            handle->dma2d_enabled = false;
+        }
+#else
+        // ESP-IDF 5.x releases DMA2D as part of the delete, after the panel's power-off
+        // sequence, which lasts longer than a copy
+#endif
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_del(handle->panel), TAG, "deleting the panel failed");
+        handle->panel = NULL;
+        handle->dma2d_enabled = false;
     }
     if (handle->dbi_io) {
-        rpi_dsi_teardown_step(&ret, esp_lcd_panel_io_del(handle->dbi_io), "deleting the DBI IO");
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_del(handle->dbi_io), TAG, "deleting the DBI IO failed");
+        handle->dbi_io = NULL;
     }
     if (handle->dsi_bus) {
-        rpi_dsi_teardown_step(&ret, esp_lcd_del_dsi_bus(handle->dsi_bus), "deleting the DSI bus");
+        ESP_RETURN_ON_ERROR(esp_lcd_del_dsi_bus(handle->dsi_bus), TAG, "deleting the DSI bus failed");
+        handle->dsi_bus = NULL;
     }
     if (handle->owns_i2c_bus && handle->i2c_bus) {
-        rpi_dsi_teardown_step(&ret, i2c_del_master_bus(handle->i2c_bus), "deleting the I2C bus");
+        ESP_RETURN_ON_ERROR(i2c_del_master_bus(handle->i2c_bus), TAG, "deleting the I2C bus failed");
+        handle->i2c_bus = NULL;
     }
     if (handle->ldo) {
-        rpi_dsi_teardown_step(&ret, esp_ldo_release_channel(handle->ldo), "releasing the MIPI DSI PHY LDO");
+        ESP_RETURN_ON_ERROR(esp_ldo_release_channel(handle->ldo), TAG, "releasing the MIPI DSI PHY LDO failed");
+        handle->ldo = NULL;
     }
     free(handle);
-    return ret;
+    return ESP_OK;
 }
 
 esp_lcd_panel_handle_t esp_lcd_rpi_dsi_get_panel(esp_lcd_rpi_dsi_handle_t handle)

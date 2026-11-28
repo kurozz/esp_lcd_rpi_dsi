@@ -135,7 +135,8 @@ typedef struct {
         uint32_t non_burst_video: 1;  /*!< Non-burst with sync pulses instead of the IDF's burst default */
         uint32_t disable_lp: 1;       /*!< Forbid low-power transitions during blanking */
         uint32_t enable_touch: 1;     /*!< Bring the FT5x06 up too, through esp_lcd_touch_ft5x06 */
-        uint32_t use_dma2d: 1;        /*!< Let DMA2D do the copy into the frame buffer */
+        uint32_t use_dma2d: 1;        /*!< Let DMA2D do the copy into the frame buffer. The driver owns DMA2D
+                                           on the panel, see esp_lcd_rpi_dsi_get_panel() */
     } flags;
 } esp_lcd_rpi_dsi_config_t;
 
@@ -222,15 +223,33 @@ esp_err_t esp_lcd_rpi_dsi_start(const esp_lcd_rpi_dsi_config_t *config,
 /**
  * @brief Power the panel down and release everything esp_lcd_rpi_dsi_start() took
  *
+ * Releases in the reverse order of esp_lcd_rpi_dsi_start(). A DMA2D copy still
+ * running from an earlier esp_lcd_panel_draw_bitmap() is let finish before DMA2D
+ * is released.
+ *
  * @note An I2C bus supplied through config.i2c.bus is left alone; one created by
  *       the driver is deleted.
  *
- * @return ESP_OK, or the first error of the teardown. A failed step does not stop
- *         the ones after it, and the handle is freed either way.
+ * @return
+ *      - ESP_OK: everything is released and the handle is freed
+ *      - Otherwise the error of the step that failed. The call ends at that step, so
+ *        that nothing is released under a resource that still depends on it (the
+ *        panel, for one, is on the DSI and I2C buses). The handle stays valid and
+ *        holds what is not released yet: call esp_lcd_rpi_dsi_stop() on it again once
+ *        the cause is gone, and it picks up at the failed step.
  */
 esp_err_t esp_lcd_rpi_dsi_stop(esp_lcd_rpi_dsi_handle_t handle);
 
-/// The LCD panel, for esp_lcd_panel_draw_bitmap() and friends
+/**
+ * @brief The LCD panel, for esp_lcd_panel_draw_bitmap() and friends
+ *
+ * The panel belongs to the handle: esp_lcd_rpi_dsi_stop() deletes it, so do not
+ * pass it to esp_lcd_panel_del(). The driver also owns DMA2D on it, enabled from
+ * config.flags.use_dma2d and released by esp_lcd_rpi_dsi_stop(); on ESP-IDF 6.x
+ * do not call esp_lcd_dpi_panel_enable_dma2d() or esp_lcd_dpi_panel_disable_dma2d()
+ * on it. A panel with DMA2D enabled behind the driver's back cannot be deleted, so
+ * esp_lcd_rpi_dsi_stop() fails with ESP_ERR_INVALID_STATE until it is disabled again.
+ */
 esp_lcd_panel_handle_t esp_lcd_rpi_dsi_get_panel(esp_lcd_rpi_dsi_handle_t handle);
 
 /// The I2C bus the panel is on, so callers can share it
