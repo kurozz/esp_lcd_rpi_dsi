@@ -95,10 +95,18 @@ right after the DPI stream starts. DMA2D is enabled with `esp_lcd_dpi_panel_enab
 by `esp_lcd_rpi_dsi_stop()` before the panel is deleted; on 5.5 it goes through the DPI panel config and the delete
 releases it. Both choices are made at compile time.
 
+A DMA2D copy started by `esp_lcd_panel_draw_bitmap()` runs on after the call returns, and `esp_lcd_rpi_dsi_stop()`
+waits for it before disabling DMA2D. v6.1 refuses the disable while copies are pending, so `stop()` retries for up to
+250 ms; each refusal makes the IDF log two errors ("pending transactions exist", "uninstall DMA2D failed") even
+though `stop()` then returns `ESP_OK`. v6.0 cannot report a copy in flight, so there `stop()` waits a fixed 30 ms
+before disabling DMA2D, about 2.5 times the copy time measured under PSRAM contention, on every stop with DMA2D
+enabled.
+
 Verified on an ESP32-P4-Function-EV-Board v1.5.2 (chip revision v1.3) under ESP-IDF
 v6.1, v5.5.5 and v5.5.4, driving a 5" OSOYOO panel v1.1 with firmware revision 2
-(`REG_ID` `0xc3`). It builds clean on v6.0, but has not been run there. The revision 1 firmware path is
-ported from the kernel driver and has not been run at all.
+(`REG_ID` `0xc3`). On v6.0.2 the same board and panel have been run through start, drawing with and without
+DMA2D, and stop; touch input has not been tried there. The revision 1 firmware path is ported from the kernel
+driver and has not been run at all.
 
 Also verified on a Waveshare ESP32-P4-WIFI6-DEV-KIT (chip revision v3.1) under ESP-IDF v5.5.4. It drove a
 Hosyond 7" Raspberry Pi-compatible panel (800x480) with firmware revision 2 (`REG_ID` `0xc3`), using the legacy

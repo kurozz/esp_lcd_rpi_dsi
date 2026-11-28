@@ -223,9 +223,11 @@ esp_err_t esp_lcd_rpi_dsi_start(const esp_lcd_rpi_dsi_config_t *config,
 /**
  * @brief Power the panel down and release everything esp_lcd_rpi_dsi_start() took
  *
- * Releases in the reverse order of esp_lcd_rpi_dsi_start(). A DMA2D copy still
- * running from an earlier esp_lcd_panel_draw_bitmap() is let finish before DMA2D
- * is released.
+ * Releases in the reverse order of esp_lcd_rpi_dsi_start(). DMA2D copies still
+ * running from earlier esp_lcd_panel_draw_bitmap() calls are waited for before
+ * DMA2D is released, for a bounded time: on ESP-IDF v6.1 up to 250 ms, after which
+ * the call fails with ESP_ERR_INVALID_STATE and keeps the handle, so call it again;
+ * on v6.0 a fixed 30 ms, see the README.
  *
  * @note An I2C bus supplied through config.i2c.bus is left alone; one created by
  *       the driver is deleted.
@@ -236,7 +238,9 @@ esp_err_t esp_lcd_rpi_dsi_start(const esp_lcd_rpi_dsi_config_t *config,
  *        that nothing is released under a resource that still depends on it (the
  *        panel, for one, is on the DSI and I2C buses). The handle stays valid and
  *        holds what is not released yet: call esp_lcd_rpi_dsi_stop() on it again once
- *        the cause is gone, and it picks up at the failed step.
+ *        the cause is gone, and it picks up at the failed step. When the panel delete
+ *        is refused, the panel is already powered off (dark) and the touch controller
+ *        released, so the handle is good for nothing but another esp_lcd_rpi_dsi_stop().
  */
 esp_err_t esp_lcd_rpi_dsi_stop(esp_lcd_rpi_dsi_handle_t handle);
 

@@ -203,22 +203,26 @@ err:
 static esp_err_t rpi_dsi_disable_dma2d(esp_lcd_panel_handle_t panel)
 {
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0)
-    /* 6.1 refuses with ESP_ERR_INVALID_STATE while copies are pending. The refused
-     * call has already taken DMA2D off the draw path, so no copy is added, and a
-     * later call goes through once the queue, 8 copies at most, has drained. The
-     * same error also means that DMA2D is not enabled at all, hence the bound. */
+    /* 6.1 refuses with ESP_ERR_INVALID_STATE while copies are pending, and logs two
+     * errors each time ("pending transactions exist", "uninstall DMA2D failed")
+     * that are expected here. The refused call has already taken DMA2D off the
+     * draw path, so no copy is added, and a later call goes through once the
+     * queue has drained: 8 copies at most, of 7.5 ms each, 12 ms with the other
+     * core busy on PSRAM, so about 100 ms. The same error also means that DMA2D is
+     * not enabled at all, hence the bound, with room to spare. */
     const TickType_t start = xTaskGetTickCount();
     esp_err_t err;
     while ((err = esp_lcd_dpi_panel_disable_dma2d(panel)) == ESP_ERR_INVALID_STATE &&
-           xTaskGetTickCount() - start < pdMS_TO_TICKS(100)) {
+           xTaskGetTickCount() - start < pdMS_TO_TICKS(250)) {
         vTaskDelay(1);
     }
     return err;
 #else
     /* 6.0 tears DMA2D down even under a running copy, and has no way to tell
-     * whether one is running. It runs one copy at a time, so waiting a few copy
-     * times covers it. */
-    vTaskDelay(pdMS_TO_TICKS(30));
+     * whether one is running. It runs one copy at a time, so a fixed 30 ms, about
+     * 2.5 times a copy under PSRAM contention, covers it. The extra tick makes it
+     * at least 30 ms whatever the tick rate. */
+    vTaskDelay(pdMS_TO_TICKS(30) + 1);
     return esp_lcd_dpi_panel_disable_dma2d(panel);
 #endif
 }
